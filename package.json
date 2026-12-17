@@ -1,6 +1,6 @@
 {
   "name": "ragent-plugin",
-  "version": "2.0.2",
+  "version": "2.0.3",
   "private": true,
   "scripts": {
     "test": "cd ragent-browser-assistant && node --test tests/*.test.mjs test/*.test.cjs test/*.test.js"
