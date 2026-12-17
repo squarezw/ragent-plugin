@@ -83,3 +83,16 @@ test('ordered edits retain dependent fields and reject unrequested changes', () 
   assert.deepEqual(parse(edits).edit.edits,edits);
   assert.equal(parse([...edits,{label:'其它',value:'4'}]).action,'CLARIFY');
 });
+
+test('employee choice accepts a unique name without formatting hints, never an ambiguous unit', () => {
+  const field = (id,label) => ({id,kind:'fill',label});
+  const choose = (fields,label,id='1') => resolveFieldChoice(fields,{label,value:'123456'},{id});
+  const keywords = [field('1','关键词（逗号分隔）'),field('2','文档')];
+  assert.equal(choose(keywords,'关键词').value,'123456');
+  assert.throws(()=>choose(keywords,'关键词','2'));
+  assert.equal(choose([field('1','Duration (seconds)')],'duration').id,'1');
+  const weights = [field('1','重量（克）'),field('2','重量（千克）')];
+  assert.throws(()=>choose(weights,'重量'));
+  assert.equal(choose(weights,'重量（千克）','2').id,'2');
+  assert.throws(()=>choose([field('1','关键词来源')],'关键词'));
+});

@@ -332,7 +332,13 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
         continue;
       }
       if (decision.action === 'fill' && fieldTool) {
-        const result = await fieldTool.execute(decision);
+        let result;
+        try {
+          result = await fieldTool.execute(decision);
+        } catch (error) {
+          if (!completed.length) throw error;
+          throw new Error(completed.join(' ') + ' 后续步骤未完成。' + error.message);
+        }
         runtime.record({ action: 'fill', result });
         completed.push(result);
         queue.shift();

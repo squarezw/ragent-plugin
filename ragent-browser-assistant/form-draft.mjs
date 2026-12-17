@@ -106,11 +106,30 @@ export function userEdit(question, proposed) {
 export function resolveFieldChoice(fields, edit, choice) {
   const selected = fields.find(f => f.id === String(choice.id));
   if (!selected || (choice.value != null && String(choice.value) !== edit.value)) throw new Error('未核实目标字段或输入值。');
-  const norm = value => value.normalize('NFKC').replace(/[\s:*：]/g, '');
+  const norm = value => value.normalize('NFKC').toLowerCase().replace(/[\s:*：]/g, '');
   const target = norm(edit.label);
-  const direct = fields.filter(f => target.includes(norm(f.label)));
-  const matches = direct.length ? direct : fields.filter(f => f.caption && target.includes(norm(f.caption)));
-  if (matches.length !== 1 || matches[0] !== selected) throw new Error('无法唯一核实所选字段，未修改网页。');
+  // Keep the original names in snapshots. A shorter name is useful only if
+  // it uniquely identifies the same element that the employee chose.
+  function score(field) {
+    let best = 0;
+    for (const name of [field.label, field.caption]) {
+      if (!name) continue;
+      const full = norm(name);
+      if (!full) continue;
+      const base = full.replace(/(?:\([^()]*\)|\[[^\[\]]*\]|【[^【】]*】)+$/u, '');
+      if (full === target) return 4;
+      if (base && base === target) best = Math.max(best, 3);
+      else if (target.includes(full)) best = Math.max(best, 2);
+      else if (base.length >= 2 && target.includes(base)) best = Math.max(best, 1);
+    }
+    return best;
+  }
+  const scores = fields.map(score);
+  const best = Math.max(...scores);
+  const matches = fields.filter((_, i) => scores[i] === best);
+  if (!best || matches.length !== 1 || matches[0] !== selected) {
+    throw new Error('无法唯一核实「' + edit.label + '」对应的控件，本步未写入。');
+  }
   return matchEdit({ label: selected.label, value: edit.value }, [selected]);
 }
 
