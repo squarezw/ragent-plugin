@@ -226,7 +226,7 @@ test('v2 does not accept a completion claim before dispatching an edit', async t
   mockChrome(t, [pages[0]]);
   let calls = 0;
   await assert.rejects(runBrowserTask({
-    tab, platformOrigin:origin, question:'将数量改为 4', signal:new AbortController().signal,
+    tab, platformOrigin:origin, question:'将数量改为 4', editIntent:{edits:[{label:'数量',value:'4'}]}, signal:new AbortController().signal,
     progress(){}, plan:async () => { calls++; return {action:'answer',text:'已完成'}; }
   }), /未执行指定操作/);
   assert.equal(calls,2);

@@ -1,14 +1,3 @@
-// Preserve both arguments even when an older router only returns a query.
-export function sectionSearch(question, decision) {
-  const text = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ').trim();
-  const match = /(?:在|进入|点到|点击)\s*[「“]?([^，,。；;\n」”]{2,36}?)[」”]?(?:栏目|页面|模块)?(?:中|里|内|下|，|,|然后|再)\s*[,，]?\s*(?:然后|再)?(?:点击|点)?(?:在)?(?:搜索框|查询框|搜索栏)?(?:里|中|内)?\s*(?:输入|搜索|查找|查询)\s*[：:]?\s*[「“"]?([^」”"。，,；;\n]+)[」”"]?[。]?$/u.exec(text);
-  const section = (match?.[1] || decision.section || '').trim();
-  const query = (decision.query || match?.[2] || '').trim();
-  if (!section || !query || query.length > 300 || !text.includes(section) || !text.includes(query) ||
-      /不要|禁止|别搜|无需|如何|怎么|[?？]/.test(text)) return null;
-  return { section, query };
-}
-
 // Serialized into the task document. Never submit a form or use a global header search.
 export function filterSection(url, section, query, check) {
   if (location.href !== url) return null;

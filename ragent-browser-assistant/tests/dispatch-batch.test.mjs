@@ -10,7 +10,7 @@ const question = '打开管理系统 ' + url + ', 点到领料单与审批，然
 
 test('OPEN retains remaining actions, without changing plain open or fill', () => {
   const parse = (q, extra) => parseBrowserDecision(JSON.stringify({ action: 'OPEN', url, ...extra }), q);
-  assert.equal(parse(question).continueAfterOpen, true);
+  assert.equal(parse(question,{continueAfterOpen:true}).continueAfterOpen, true);
   assert.equal(parse(question).url, url);
   assert.equal(parse('打开 ' + url).continueAfterOpen, undefined);
   assert.equal(parse(question, { fillAfterOpen: true }).continueAfterOpen, undefined);
@@ -94,7 +94,7 @@ test('side panel hands OPEN to the task runner on the loaded tab and cleans up i
   };
   const open = runInNewContext(source.slice(source.indexOf('async function openRequestedWebsite('),
     source.indexOf('async function handleSubmit(')) + '\nopenRequestedWebsite', sandbox);
-  const route = parseBrowserDecision(JSON.stringify({ action: 'OPEN', url }), question);
+  const route = parseBrowserDecision(JSON.stringify({ action: 'OPEN', url, continueAfterOpen:true }), question);
   assert.equal(await open(route, sandbox.document.querySelector('p'), null, { question, recipient }), '已核对列表');
   assert.deepEqual(calls, ['run', 'finish']);
   assert.equal(sandbox.lastWebsiteTab.request.question, question);

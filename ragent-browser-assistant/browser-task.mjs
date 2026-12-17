@@ -1,6 +1,6 @@
 import { filterSection } from './section-search.mjs';
 import { runPageFormDriver } from './page-form-driver.mjs';
-import { userEdit, resolveFieldChoice, requestedField, validateEdits } from './form-draft.mjs';
+import { resolveFieldChoice, validateEdits } from './form-draft.mjs';
 import { createTaskRuntime, readBrowserRegion } from './browser-runtime.mjs';
 
 
@@ -204,7 +204,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
     const runtime = createTaskRuntime({ goal: question, signal: taskSignal, publish: progress });
     const steps = runtime.receipts;
     const currentItems = new Set();
-    const queue = editIntent?.edits ? validateEdits(question, editIntent.edits) : [userEdit(question, editIntent)].filter(Boolean);
+    const queue = editIntent?.edits ? validateEdits(question, editIntent.edits) : [];
     if (!queue) throw new Error('填写计划与原始指令不一致。');
     const completed = [];
     const destination = search?.section || editIntent?.section;
@@ -222,9 +222,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
       if (!steps.length) progress(page.title ? '已打开「' + page.title + '」。' : '已读取当前网页。', 'evidence');
       const atDestination = !destination ||
         page.items.some(item => item.current && item.label === destination) || page.headings?.some(h => h === destination || h.startsWith(destination + ' '));
-      const pendingNavigation = page.items.some(item => !item.current && item.kind === 'menu' &&
-        !currentItems.has(item.label) && question.includes(item.label) && (!destination || destination === item.label));
-      const filter = search && atDestination && !pendingNavigation ? async () => {
+      const filter = search && atDestination ? async () => {
         const run = async check => {
           const live = await currentTab();
           if (live.url !== active.url) throw new Error('搜索页面已切换。');
@@ -250,7 +248,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           (verified ? '当前可见 ' + result.matches + ' 条匹配记录（筛选前 ' + before.rows + ' 条）。' : '已核对输入值，尚未确认筛选结果。');
       } : null;
       let fieldTool;
-      if (!search && !pendingNavigation && atDestination && page.hasForm && (edit || background)) {
+      if (!search && atDestination && page.hasForm && edit) {
         const apply = async payload => {
           const live = await currentTab();
           if (live.url !== active.url) throw new Error('表单页面已切换。');
@@ -263,14 +261,22 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           return reply.result;
         };
         const { fields, token } = await apply(null);
-        const assignment = edit || requestedField(question, fields);
+        const assignment = edit;
         if (assignment && fields.length) {
           fieldTool = {
             assignment,
-            fields: fields.map(({ id, label, caption, type, kind }) => ({ id: id + "-" + (caption || label), label, caption, type: type || kind })),
+            fields: fields.map(({ id, label, caption, type, kind, options }) => ({ id, label, caption, type: type || kind, options: options?.map(o => o.label) })),
             async execute(choice) {
-              const index = this.fields.findIndex(f => f.id === choice.id);
-              const action = resolveFieldChoice(fields, assignment, index < 0 ? choice : { ...choice, id: fields[index].id });
+              let reviewedId;
+              if (assignment.indirect || !fields.some(f => f.label === assignment.label || f.caption === assignment.label)) {
+                progress('正在结合页面上下文复核目标控件。');
+                const review = await runtime.decide(plan, {
+                  allowFill: true, items: [], details: { hasForm: true, review: true, headings: page.headings,
+                    currentEdit: { value: assignment.value }, fields: [...this.fields].reverse() }
+                });
+                if (review.action === 'fill') reviewedId = review.id;
+              }
+              const action = resolveFieldChoice(fields, assignment, choice, reviewedId);
               const selected = fields.find(f => f.id === action.id);
               const label = selected.caption && assignment.label.includes(selected.caption) ? selected.caption : selected.label;
               progress('数字员工已选择「' + label + '」，正在填写。', 'plan');
