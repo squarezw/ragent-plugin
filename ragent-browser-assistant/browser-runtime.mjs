@@ -9,7 +9,7 @@ export function createTaskRuntime({ signal, publish, goal, limit = 24 }) {
     async decide(planner, snapshot) {
       signal.throwIfAborted();
       if (receipts.length >= limit) throw new Error('已达到任务步骤上限。');
-      const tools = (snapshot.details.fields?.length && snapshot.allowFill ? ['fill', 'answer'] : [...allowed]).filter(name => name !== 'fill' || (snapshot.details.hasForm && snapshot.allowFill));
+      const tools = snapshot.details.filter ? ['filter', 'answer'] : (snapshot.details.fields?.length && snapshot.allowFill ? ['fill', 'answer'] : [...allowed]).filter(name => name !== 'fill' || (snapshot.details.hasForm && snapshot.allowFill));
       // Bound the amount of older page content sent back on each decision.
       const steps = receipts.map((step, i) => {
         if (step.action !== 'read' || i >= receipts.length - 3) return step;

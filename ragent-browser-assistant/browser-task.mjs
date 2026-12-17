@@ -1,8 +1,8 @@
 import { filterSection } from './section-search.mjs';
 import { runPageFormDriver } from './page-form-driver.mjs';
-import { userEdit, resolveFieldChoice, requestedField } from './form-draft.mjs';
+import { userEdit, resolveFieldChoice, requestedField, validateEdits } from './form-draft.mjs';
 import { createTaskRuntime, readBrowserRegion } from './browser-runtime.mjs';
-import { inspectDispatch, matchesDispatchRequest, runDispatchBatch } from './dispatch-batch.mjs';
+
 
 // Runs in Chrome's isolated world. Model references never become selectors or code.
 export function observeBrowserPage(expectedUrl, platformOrigin, position, question) {
@@ -132,7 +132,7 @@ export function hasChromeDebugger() {
   return !!(api?.onDetach?.addListener && api.attach && api.detach && api.sendCommand);
 }
 
-export async function runBrowserTask({ tab, platformOrigin, question, signal, plan, progress, confirmBatch, search = null, editIntent = null, background = false, allowFill = false }) {
+export async function runBrowserTask({ tab, platformOrigin, question, signal, plan, progress, search = null, editIntent = null, background = false, allowFill = false }) {
   if (!hasChromeDebugger()) {
     throw new Error('当前 Chrome 未提供调试接口。请在 chrome://extensions 开启开发者模式、重新加载 RAgent 浏览器助手，再重新打开侧栏。');
   }
@@ -180,13 +180,34 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
     await chrome.debugger.attach(target, '1.3');
     attached = true;
     let active = await currentTab();
-    let frame = await inspect(active, null);
+    let frame;
+    try {
+      frame = await inspect(active, null);
+    } catch (error) {
+      // Only retry an extension-created initial GET, never a user tab or a write.
+      if (!background || !/Frame with ID 0 is showing error page/i.test(error.message) ||
+          (await currentTab()).url !== tab.url) throw error;
+      progress('网站暂时没有响应，正在重新打开任务网址。', 'warning');
+      await chrome.tabs.update(tab.id, { url: tab.url });
+      for (let attempt = 0; attempt < 40 && !frame; attempt++) {
+        await waitForPage();
+        active = await currentTab();
+        if (active.status !== 'complete') continue;
+        try {
+          frame = await inspect(active, null);
+        } catch (retry) {
+          if (!/Frame with ID 0 is showing error page/i.test(retry.message)) throw retry;
+          if (attempt >= 4) throw new Error('重新打开后网站仍返回错误页，未执行网页操作。');
+        }
+      }
+    }
     const runtime = createTaskRuntime({ goal: question, signal: taskSignal, publish: progress });
     const steps = runtime.receipts;
     const currentItems = new Set();
-    const edit = userEdit(question, editIntent);
-    const destination = search?.section || question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ')
-      .match(/(?:点到|点击|进入|跳转到)\s*[「“]?([^，,。；;\n」”]+?)(?=然后|并|[，,。；;\n」”])/u)?.[1].trim();
+    const queue = editIntent?.edits ? validateEdits(question, editIntent.edits) : [userEdit(question, editIntent)].filter(Boolean);
+    if (!queue) throw new Error('填写计划与原始指令不一致。');
+    const completed = [];
+    const destination = search?.section || editIntent?.section;
     for (let turn = 0; turn < 24; turn++) {
       for (let attempt = 0; attempt < 80 &&
         (active.status === 'loading' || !frame?.result?.text || frame.result.busy); attempt++) {
@@ -195,14 +216,15 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
         active = await currentTab();
         frame = active.status === 'loading' ? null : await inspect(active, null);
       }
+      const edit = queue[0];
       const page = frame?.result;
       if (!page?.text || page.busy || !frame.documentId) throw new Error('当前网页仍未提供可读取的内容。');
       if (!steps.length) progress(page.title ? '已打开「' + page.title + '」。' : '已读取当前网页。', 'evidence');
-      const requestedMenu = page.items.filter(item => item.kind === 'menu' && !item.current && item.label.length > 1 &&
-        (destination ? destination === item.label : question.includes('点到' + item.label)) && !currentItems.has(item.label) && !steps.some(step => step.clicked === item.label));
       const atDestination = !destination ||
-        page.items.some(item => item.current && item.label === destination) || page.headings?.includes(destination);
-      if (search && atDestination) {
+        page.items.some(item => item.current && item.label === destination) || page.headings?.some(h => h === destination || h.startsWith(destination + ' '));
+      const pendingNavigation = page.items.some(item => !item.current && item.kind === 'menu' &&
+        !currentItems.has(item.label) && question.includes(item.label) && (!destination || destination === item.label));
+      const filter = search && atDestination && !pendingNavigation ? async () => {
         const run = async check => {
           const live = await currentTab();
           if (live.url !== active.url) throw new Error('搜索页面已切换。');
@@ -215,7 +237,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           return reply.result;
         };
         progress('已进入「' + destination + '」，正在搜索「' + search.query + '」。', 'plan');
-        await run(false);
+        const before = await run(false);
         let result;
         for (let i = 0; i < 12; i++) {
           await waitForPage();
@@ -225,10 +247,10 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
         if (!result.retained) throw new Error('搜索框没有保留输入的关键词。');
         const verified = result.matches && result.matches === result.rows;
         return '已在「' + destination + '」搜索框输入「' + search.query + '」。' +
-          (verified ? '当前可见 ' + result.matches + ' 条匹配记录。' : '已核对输入值，尚未确认筛选结果。');
-      }
+          (verified ? '当前可见 ' + result.matches + ' 条匹配记录（筛选前 ' + before.rows + ' 条）。' : '已核对输入值，尚未确认筛选结果。');
+      } : null;
       let fieldTool;
-      if (!requestedMenu.length && atDestination && page.hasForm && (edit || background)) {
+      if (!search && !pendingNavigation && atDestination && page.hasForm && (edit || background)) {
         const apply = async payload => {
           const live = await currentTab();
           if (live.url !== active.url) throw new Error('表单页面已切换。');
@@ -244,6 +266,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
         const assignment = edit || requestedField(question, fields);
         if (assignment && fields.length) {
           fieldTool = {
+            assignment,
             fields: fields.map(({ id, label, caption, type, kind }) => ({ id: id + "-" + (caption || label), label, caption, type: type || kind })),
             async execute(choice) {
               const index = this.fields.findIndex(f => f.id === choice.id);
@@ -262,35 +285,22 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           };
         }
       }
-      if (!requestedMenu.length && confirmBatch && matchesDispatchRequest(question, page)) {
-        const inspectRows = async (action = null) => {
-          const live = await currentTab();
-          if (live.url !== active.url) throw new Error('单据页已切换。');
-          const [result] = await chrome.scripting.executeScript({
-            target: { tabId: tab.id, documentIds: [frame.documentId] },
-            func: inspectDispatch, args: [active.url, action]
-          });
-          taskSignal.throwIfAborted();
-          return result?.result;
-        };
-        const snapshot = await inspectRows();
-        if (snapshot?.rows.length) {
-          const states = [...new Set(snapshot.rows.map(row => row.state))];
-          progress('已读取 ' + snapshot.rows.length + ' 张单据，' + states.map(state =>
-            state + ' ' + snapshot.rows.filter(row => row.state === state).length + ' 张').join('，') + '。', 'evidence');
-          return await runDispatchBatch({
-            snapshot, inspectRows, confirmBatch, progress, signal: taskSignal, waitForPage
-          });
-        }
-      }
       const { items, tableState, ...details } = page;
       const canFill = !!fieldTool || (allowFill && !background);
       if (fieldTool) {
         details.fields = fieldTool.fields;
+        details.currentEdit = fieldTool.assignment;
         progress('已识别 ' + fieldTool.fields.length + ' 个可编辑控件，正在请数字员工选择目标。');
       }
-      const decision = requestedMenu.length === 1 ? { action: 'click', id: requestedMenu[0].id } : await runtime.decide(plan, { details, allowFill: canFill, items: fieldTool ? [] : items.filter(item => !item.current && !currentItems.has(item.label))
-        .map(({ id, label, kind, current }) => ({ id, label, kind, current })) });
+      if (filter) details.filter = { section: destination, query: search.query };
+      const available = items.filter(item => !item.current && !currentItems.has(item.label))
+        .map(({ id, label, kind, current }) => ({ id, label, kind, current }));
+      const decision = await runtime.decide(plan, { details, allowFill: canFill, items: fieldTool || filter ? [] : available });
+      if (decision.action === 'filter' && filter) {
+        const result = await filter();
+        runtime.record({ action: 'filter', result }, result);
+        return result;
+      }
       taskSignal.throwIfAborted();
       if (['read', 'scroll', 'wait'].includes(decision.action)) {
         const live = await currentTab();
@@ -322,7 +332,17 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
         continue;
       }
       if (decision.action === 'fill' && fieldTool) {
-        return await fieldTool.execute(decision);
+        const result = await fieldTool.execute(decision);
+        runtime.record({ action: 'fill', result });
+        completed.push(result);
+        queue.shift();
+        if (!queue.length) return completed.join('\n');
+        progress('已核对第 ' + completed.length + ' 项，正在重新读取页面。', 'evidence');
+        const previousDocument = frame.documentId;
+        active = await currentTab();
+        frame = await inspect(active, null, previousDocument);
+        if (frame?.documentId !== previousDocument) throw new Error('页面已跳转，未继续填写。');
+        continue;
       }
       if (decision?.action === 'fill' && allowFill && !background && page.hasForm) {
         const latest = await currentTab();
@@ -341,11 +361,26 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           frame = refreshed;
           continue;
         }
+        if (edit || search || fieldTool) {
+          if (!steps.some(step => step.failure === 'missing_action')) {
+            runtime.record({ failure: 'missing_action', dispatched: false }, '还没有操作回执，正在重新核对目标。');
+            active = latest;
+            frame = refreshed;
+            continue;
+          }
+          throw new Error('数字员工未执行指定操作，未确认结果。');
+        }
         return decision.text.trim();
       }
       const id = typeof decision?.id === 'string' && /^\d+$/.test(decision.id.trim())
         ? Number(decision.id) : decision?.id;
-      const entry = decision?.action === 'click' && items.find(item => item.id === id && !currentItems.has(item.label));
+      const current = decision.action === 'click' && items.find(item => item.id === id && item.current);
+      if (current && !currentItems.has(current.label)) {
+        currentItems.add(current.label);
+        runtime.record({ alreadyCurrent: current.label, route: page.route }, '已在「' + current.label + '」。');
+        continue;
+      }
+      const entry = decision?.action === 'click' && available.some(item => item.id === id) && items.find(item => item.id === id);
       if (!entry) {
         throw new Error(items.length
           ? '智能体没有选中本页的有效链接或按钮，未执行点击。'

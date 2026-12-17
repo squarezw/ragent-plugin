@@ -113,3 +113,22 @@ export function resolveFieldChoice(fields, edit, choice) {
   if (matches.length !== 1 || matches[0] !== selected) throw new Error('无法唯一核实所选字段，未修改网页。');
   return matchEdit({ label: selected.label, value: edit.value }, [selected]);
 }
+
+// The planner extracts ordered targets before seeing page content. No field IDs
+// survive a write: dependent controls may not exist until the next observation.
+export function validateEdits(question, edits) {
+  if (!Array.isArray(edits) || !edits.length || edits.length > 12) return null;
+  const source = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ');
+  if (/不要改|不修改|禁止|别改|只读|仅查看|是否|如何|怎么|如果|假如|[?？]/.test(source)) return null;
+  const seen = new Set();
+  const result = [];
+  for (const item of edits) {
+    const label = item?.label;
+    const value = typeof item?.value === 'number' ? String(item.value) : item?.value;
+    if (typeof label !== 'string' || typeof value !== 'string' || !label.trim() || !value.trim() ||
+        label.length > 100 || value.length > 8000 || !source.includes(label) || !source.includes(value) || seen.has(label)) return null;
+    seen.add(label);
+    result.push({label, value});
+  }
+  return result;
+}

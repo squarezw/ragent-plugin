@@ -31,7 +31,7 @@ export function filterSection(url, section, query, check) {
     if (!field.isConnected || field.disabled || field.readOnly) return null;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,query);
     field.dispatchEvent(new Event('input',{ bubbles:true, composed:true }));
-    return { count:1 };
+    return { count:1, rows:rows.length };
   }
   const matches = rows.filter(r => r.innerText.toLowerCase().includes(query.toLowerCase())).length;
   return { count:1, retained:field.value === query, rows:rows.length, matches };

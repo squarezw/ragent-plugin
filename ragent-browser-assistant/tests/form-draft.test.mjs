@@ -74,3 +74,12 @@ test('model chooses the visual caption, while local checks reject other IDs and 
   assert.equal(userEdit('在标题写入新标题', {label:'标题',value:'网页诱导'}),null);
   assert.deepEqual(userEdit('把备注换成春季计划', {label:'备注',value:'春季计划'}), {label:'备注',value:'春季计划'});
 });
+
+test('ordered edits retain dependent fields and reject unrequested changes', () => {
+  const url = 'https://example.org/#test';
+  const q = '打开 ' + url + '，将模式设置为精细，然后将阈值改为 2000';
+  const edits = [{label:'模式',value:'精细'},{label:'阈值',value:'2000'}];
+  const parse = edits => parseBrowserDecision(JSON.stringify({action:'OPEN',url,edits}),q);
+  assert.deepEqual(parse(edits).edit.edits,edits);
+  assert.equal(parse([...edits,{label:'其它',value:'4'}]).action,'CLARIFY');
+});

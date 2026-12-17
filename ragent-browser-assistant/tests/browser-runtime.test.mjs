@@ -61,3 +61,15 @@ test('field planning invokes the employee and excludes navigation IDs', async ()
   }, {allowFill:true,details:{hasForm:true,fields:[{id:'1-标题'}]}});
   assert.equal(result.id,'1-标题');
 });
+
+test('v2 asks the employee to filter only in the verified section', async () => {
+  const runtime = createTaskRuntime({signal:new AbortController().signal,goal:'查看列表',publish(){}});
+  await assert.rejects(runtime.decide(async () => ({action:'filter'}), {details:{}}));
+  runtime.record({clicked:'列表'});
+  const action = await runtime.decide(async ({steps,tools}) => {
+    assert.equal(steps[0].clicked,'列表');
+    assert.deepEqual(tools,['filter','answer']);
+    return {action:'filter'};
+  }, {details:{filter:{query:'示例',section:'列表'}}});
+  assert.equal(action.action,'filter');
+});

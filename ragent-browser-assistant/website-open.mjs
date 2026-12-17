@@ -1,5 +1,5 @@
 import { sectionSearch } from './section-search.mjs';
-import { literalEdit, userEdit } from './form-draft.mjs';
+import { literalEdit, userEdit, validateEdits } from './form-draft.mjs';
 
 function publicUrl(value) {
   if (typeof value !== 'string') return null;
@@ -71,7 +71,16 @@ export function parseBrowserDecision(answer, question, previousSearch = null, pl
   const search = suppliedUrls.length && sectionSearch(question, { query, section: typeof decision.section === 'string' ? decision.section : '' });
   if (search) return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, search };
   const instruction = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ');
+  if (!query && decision.edits?.length) {
+    const edits = validateEdits(question, decision.edits);
+    if (!edits) return { action: 'CLARIFY', message: '请提供每个要修改的字段名和对应的新值。' };
+    const section = typeof decision.section === 'string' && instruction.includes(decision.section) ? decision.section : undefined;
+    return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, edit: { edits, section } };
+  }
   const edit = !query && userEdit(question, decision.edit);
+  if (edit && typeof decision.edit?.section === 'string' && decision.edit.section && instruction.includes(decision.edit.section)) {
+    edit.section = decision.edit.section;
+  }
   if (edit) return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, edit };
   const navigateFirst = /点到|点击|进入|跳转到/.test(instruction) && (!!literalEdit(question) || /调整|更改|修改|改成|改为|设置|输入|填入|调到/.test(instruction));
   const continueAfterOpen = !query && (!decision.fillAfterOpen || navigateFirst) &&

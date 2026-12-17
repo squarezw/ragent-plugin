@@ -19,3 +19,17 @@ test('simple search stays on site and invented query is rejected', () => {
   assert.equal(route('搜索王芳',{query:'王芳'}).query,'王芳');
   assert.equal(route('在客户列表中搜索王芳',{query:'李强'}).action,'CLARIFY');
 });
+
+import { filterSection } from '../section-search.mjs';
+import { JSDOM } from 'jsdom';
+test('filter receipt preserves row count before synchronous input handlers', t => {
+  const dom = new JSDOM('<main><h1>列表</h1><input type="search"><table><tbody><tr><td>A</td></tr><tr><td>B</td></tr></tbody></table></main>', {url,runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const {window:w}=dom;
+  Object.defineProperty(w.HTMLElement.prototype,'innerText',{get(){return this.textContent;}});
+  w.HTMLElement.prototype.getClientRects=()=>[{}];
+  w.document.querySelector('input').oninput=()=>w.document.querySelector('tr:last-child').remove();
+  const run=w.eval('('+filterSection.toString()+')');
+  assert.equal(run(url,'列表','A',false).rows,2);
+  assert.equal(run(url,'列表','A',true).matches,1);
+});
