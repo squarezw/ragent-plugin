@@ -143,3 +143,23 @@ test('audit can review an empty draft and skips fields edited during review', as
   assert.deepEqual(Array.from(reviewed.stale), ['项目名称']);
   assert.equal(input.style.outline, '');
 });
+
+test('adjacent label, numeric constraints and delayed rollback', async t => {
+  const { win, send } = setup(t);
+  win.document.body.innerHTML = '<label>工单</label><select><option>A</option></select><label>数量</label><input type="number" min="1" value="2"><label>设备</label><input readonly>';
+  const capture = () => send({ type: 'capturePageForm' });
+  const { fields, token } = await capture();
+  assert.equal(fields.length, 2);
+  assert.equal(fields[1].label, '数量');
+  const fill = (token, value) => send({ token, actions: [{ id: '2', kind: 'fill', value }] });
+  assert.equal((await fill(token, '0')).ok, false);
+  const input = win.document.querySelector('input');
+  assert.equal(input.value, '2');
+  const next = await capture();
+  assert.equal((await fill(next.token, '4')).filled.length, 1);
+  const verify = () => send({ token: next.token, verify: { id: '2', value: '4' } });
+  assert.ok((await verify()).verified);
+  assert.equal(win.document.querySelector('select').value, 'A');
+  input.value = '2';
+  assert.equal((await verify()).ok, false);
+});

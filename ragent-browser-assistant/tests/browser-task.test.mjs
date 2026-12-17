@@ -180,3 +180,42 @@ test('a requested page button can open a form and hand off the observed document
   assert.equal(result.fillPage.documentId, 'document-1');
   assert.deepEqual(chrome.counts(), { attachments: 1, presses: 1, releases: 1, detaches: 1 });
 });
+
+test('a selected menu with a stable table continues while unrelated text changes', async t => {
+  const menu = { id: 1, label: '领料单与审批', kind: 'menu', current: false };
+  const start = { ...pages[0], items: [menu], tableState: [] };
+  const list = { ...start, items: [{ ...menu, current: true }], tableState: [[25, '单据号', 'REQ-1']] };
+  let clock = 0;
+  const browser = mockChrome(t, [start, list], { sameUrl: true,
+    readPage: index => index ? { ...list, text: '单据列表 时间 ' + (++clock) } : start });
+  const answer = await runBrowserTask({
+    tab, platformOrigin: origin, question: '点到领料单与审批',
+    signal: AbortSignal.timeout(3500), progress() {},
+    plan: async ({ steps, details }) => {
+      assert.equal(steps.length, 1);
+      assert.equal(details.tableState, undefined);
+      return { action: 'answer', text: '已进入列表' };
+    }
+  });
+  assert.equal(answer, '已进入列表');
+  assert.equal(browser.counts().releases, 1);
+});
+
+test('dashboard refresh does not establish that a requested menu opened', async t => {
+  const menu = { id: 1, label: '库存管理', kind: 'menu', current: false };
+  const start = { ...pages[0], items: [menu], text: '总览' };
+  const dashboard = { ...start, text: '总览 数据已加载' };
+  const ready = { ...start, items: [{ ...menu, current: true }], text: '库存管理 明细' };
+  let reads = 0;
+  const browser = mockChrome(t, [start, ready], { sameUrl: true,
+    readPage: index => index ? (++reads <= 3 ? dashboard : ready) : start });
+  await runBrowserTask({
+    tab, platformOrigin: origin, question: '点到库存管理，查看明细',
+    signal: AbortSignal.timeout(4000), progress() {},
+    plan: async ({ details }) => {
+      assert.equal(details.text, ready.text);
+      return { action: 'answer', text: '已读取明细' };
+    }
+  });
+  assert.equal(browser.counts().releases, 1);
+});

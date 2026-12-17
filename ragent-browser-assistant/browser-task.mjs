@@ -1,4 +1,8 @@
-import { inspectDispatch, runDispatchBatch } from './dispatch-batch.mjs';
+import { filterSection } from './section-search.mjs';
+import { runPageFormDriver } from './page-form-driver.mjs';
+import { userEdit, resolveFieldChoice, requestedField } from './form-draft.mjs';
+import { createTaskRuntime, readBrowserRegion } from './browser-runtime.mjs';
+import { inspectDispatch, matchesDispatchRequest, runDispatchBatch } from './dispatch-batch.mjs';
 
 // Runs in Chrome's isolated world. Model references never become selectors or code.
 export function observeBrowserPage(expectedUrl, platformOrigin, position, question) {
@@ -18,6 +22,18 @@ export function observeBrowserPage(expectedUrl, platformOrigin, position, questi
     selectors.push('button[data-sidebar="menu-button"]');
     if (location.pathname === '/datasets') selectors.push('main div.bg-card.cursor-pointer .font-semibold');
   }
+  const dialog = Array.from(document.querySelectorAll('dialog[open], [role="dialog"]')).filter(visible).at(-1);
+  const content = dialog || Array.from(document.querySelectorAll('main, [role="main"]'))
+    .find(element => element.getClientRects().length && !element.querySelector('main, [role="main"]')) || document.body;
+  const text = (content?.innerText || '').trim();
+  // Some SPAs render the navigation shell before wiring up its handlers.
+  const placeholder = text.length < 100 && !content.querySelector('h1,h2,table,input,select,textarea') &&
+    /^(?:正在.{0,20}(?:加载|获取|读取|初始化)|加载中|请稍候|loading\b|initializing\b)/i.test(text.replace(/^[^\p{L}\p{N}]+/u, ''));
+  const busy = placeholder || content.matches('[aria-busy="true"]') ||
+      Array.from(content.querySelectorAll('[aria-busy="true"], [role="progressbar"], .animate-spin'))
+        .some(element => element.getClientRects().length && getComputedStyle(element).visibility === 'visible');
+  if (position && busy) return null;
+  let activeMenu = '';
   const items = [];
   for (const element of document.querySelectorAll(selectors.join(','))) {
     if (element.matches(':disabled, [aria-haspopup]:not([aria-haspopup="false"]):not([aria-haspopup="dialog"])') || !visible(element)) continue;
@@ -25,12 +41,15 @@ export function observeBrowserPage(expectedUrl, platformOrigin, position, questi
     const directText = menu && Array.from(element.childNodes).filter(node => node.nodeType === 3)
       .map(node => node.textContent.trim()).join('');
     const label = clean(element.getAttribute('aria-label') || directText || element.innerText);
-    if (/审批出库|确认出库|确认审批|^出库$/.test(label) || element.hasAttribute('data-approve')) continue;
+    if (/审批出库|确认出库|确认审批|^出库$|^确认$|^确定$|^同意$|^批准$|^approve$|^confirm$/i.test(label) || element.hasAttribute('data-approve')) continue;
     if (!label || blocked.test(label)) continue;
+    const selected = element.matches('.active, .on, [aria-selected="true"], [data-state="active"], [aria-current="page"], [aria-current="true"]') ||
+      element.dataset.active === 'true';
+    if (menu && selected) activeMenu = label;
     let kind;
     let href;
     if (menu && !element.hasAttribute('href') && !element.closest('form') && request.includes(normalize(label))) {
-      kind = element.classList.contains('active') || element.getAttribute('aria-current') === 'page' ? 'navigation' : 'menu';
+      kind = 'menu';
     } else if (element instanceof HTMLAnchorElement && element.hasAttribute('href')) {
       const destination = new URL(element.href);
       if (destination.origin !== location.origin || blocked.test(destination.pathname) ||
@@ -49,8 +68,7 @@ export function observeBrowserPage(expectedUrl, platformOrigin, position, questi
       kind = 'directory';
     }
     if (!kind) continue;
-    const current = kind === 'navigation' && (element.classList.contains('active') || element.dataset.active === 'true' ||
-      ['page', 'true'].includes(element.getAttribute('aria-current')));
+    const current = (kind === 'navigation' || kind === 'menu') && selected;
     items.push({ element, label, kind, href, current, opensNewTab: element.target?.toLowerCase() === '_blank' });
   }
 
@@ -76,28 +94,33 @@ export function observeBrowserPage(expectedUrl, platformOrigin, position, questi
     const hit = document.elementFromPoint(x, y);
     if (!hit || !element.contains(hit) ||
         (entry.kind === 'directory' && hit.closest('button, a, input, [role="button"]'))) return null;
+    // For same-document anchors, activate the validated element before layout can shift.
+    if (entry.kind === 'menu' && element.matches('nav a:not([href])')) {
+      element.click();
+      return { menuActivated: true };
+    }
     return { x, y };
   }
 
-  const dialog = Array.from(document.querySelectorAll('dialog[open], [role="dialog"]')).filter(visible).at(-1);
-  const content = dialog || Array.from(document.querySelectorAll('main, [role="main"]'))
-    .find(element => element.getClientRects().length && !element.querySelector('main, [role="main"]')) || document.body;
-  const text = (content?.innerText || '').trim();
   const fields = Array.from(content.querySelectorAll(
-    'input:not([type]), input[type="text"], textarea, [contenteditable="true"], select'
+    'input:not([type]), input[type="text"], input[type="number"], input[type="date"], textarea, [contenteditable="true"], select'
   )).filter(element => visible(element) && !element.matches(':disabled, [readonly]') &&
     !element.closest('[role="search"], [role="searchbox"]'));
-  const hasForm = fields.length >= 2 || fields.some(element => element.matches('textarea, [contenteditable="true"]'));
+  const hasForm = fields.length > 0;
   return {
     title: clean(document.title),
     route: location.pathname,
     hasForm,
-    busy: content.matches('[aria-busy="true"]') ||
-      Array.from(content.querySelectorAll('[aria-busy="true"], [role="progressbar"], .animate-spin'))
-        .some(element => element.getClientRects().length && getComputedStyle(element).visibility === 'visible'),
+    busy,
+    activeMenu,
     headings: Array.from(content?.querySelectorAll('h1,h2,[role="heading"]') || [])
       .filter(element => element.getClientRects().length && getComputedStyle(element).visibility === 'visible')
       .slice(0, 6).map(element => clean(element.innerText)).filter(Boolean),
+    tableState: Array.from(content.querySelectorAll('table, [role="grid"], [role="table"]'))
+      .filter(visible).slice(0, 4).map(table => {
+        const rows = table.querySelectorAll('tr, [role="row"]');
+        return [rows.length, clean(rows[0]?.innerText), clean(rows[1]?.innerText)];
+      }),
     text: text.slice(0, 10000),
     truncated: text.length > 10000,
     items: items.map(({ label, kind, href, current }, index) => ({ id: index + 1, label, kind, href, current }))
@@ -109,7 +132,7 @@ export function hasChromeDebugger() {
   return !!(api?.onDetach?.addListener && api.attach && api.detach && api.sendCommand);
 }
 
-export async function runBrowserTask({ tab, platformOrigin, question, signal, plan, progress, confirmBatch, background = false, allowFill = false }) {
+export async function runBrowserTask({ tab, platformOrigin, question, signal, plan, progress, confirmBatch, search = null, editIntent = null, background = false, allowFill = false }) {
   if (!hasChromeDebugger()) {
     throw new Error('当前 Chrome 未提供调试接口。请在 chrome://extensions 开启开发者模式、重新加载 RAgent 浏览器助手，再重新打开侧栏。');
   }
@@ -158,23 +181,88 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
     attached = true;
     let active = await currentTab();
     let frame = await inspect(active, null);
-    const steps = [];
+    const runtime = createTaskRuntime({ goal: question, signal: taskSignal, publish: progress });
+    const steps = runtime.receipts;
     const currentItems = new Set();
-    for (let turn = 0; turn < 8; turn++) {
-      for (let attempt = 0; attempt < 32 &&
+    const edit = userEdit(question, editIntent);
+    const destination = search?.section || question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ')
+      .match(/(?:点到|点击|进入|跳转到)\s*[「“]?([^，,。；;\n」”]+?)(?=然后|并|[，,。；;\n」”])/u)?.[1].trim();
+    for (let turn = 0; turn < 24; turn++) {
+      for (let attempt = 0; attempt < 80 &&
         (active.status === 'loading' || !frame?.result?.text || frame.result.busy); attempt++) {
+        if (attempt === 0) progress('网页正在加载，等待正文就绪后再操作。');
         await waitForPage();
         active = await currentTab();
         frame = active.status === 'loading' ? null : await inspect(active, null);
       }
       const page = frame?.result;
       if (!page?.text || page.busy || !frame.documentId) throw new Error('当前网页仍未提供可读取的内容。');
-      progress('正在查看网页' + (page.title ? '「' + page.title + '」' : '') + '…');
-      const requestedMenu = page.items.filter(item => item.kind === 'menu' && item.label.length > 1 &&
-        question.includes('点到' + item.label) && !steps.some(step => step.clicked === item.label));
-      if (!requestedMenu.length && confirmBatch && /(?:所有|全部|每一?张|逐[一张条]).{0,12}未出库/.test(question) &&
-          /审批出库/.test(question) && !/不要|禁止|暂不|别点|仅查看|只看|不审批|不出库/.test(question) &&
-          page.text.includes('审批出库')) {
+      if (!steps.length) progress(page.title ? '已打开「' + page.title + '」。' : '已读取当前网页。', 'evidence');
+      const requestedMenu = page.items.filter(item => item.kind === 'menu' && !item.current && item.label.length > 1 &&
+        (destination ? destination === item.label : question.includes('点到' + item.label)) && !currentItems.has(item.label) && !steps.some(step => step.clicked === item.label));
+      const atDestination = !destination ||
+        page.items.some(item => item.current && item.label === destination) || page.headings?.includes(destination);
+      if (search && atDestination) {
+        const run = async check => {
+          const live = await currentTab();
+          if (live.url !== active.url) throw new Error('搜索页面已切换。');
+          const [reply] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id, documentIds: [frame.documentId] },
+            func: filterSection, args: [live.url, destination, search.query, check]
+          });
+          taskSignal.throwIfAborted();
+          if (reply?.result?.count !== 1) throw new Error('在「' + destination + '」没有找到唯一可用的搜索框。');
+          return reply.result;
+        };
+        progress('已进入「' + destination + '」，正在搜索「' + search.query + '」。', 'plan');
+        await run(false);
+        let result;
+        for (let i = 0; i < 12; i++) {
+          await waitForPage();
+          result = await run(true);
+          if (result.retained && result.matches && result.rows === result.matches && i > 0) break;
+        }
+        if (!result.retained) throw new Error('搜索框没有保留输入的关键词。');
+        const verified = result.matches && result.matches === result.rows;
+        return '已在「' + destination + '」搜索框输入「' + search.query + '」。' +
+          (verified ? '当前可见 ' + result.matches + ' 条匹配记录。' : '已核对输入值，尚未确认筛选结果。');
+      }
+      let fieldTool;
+      if (!requestedMenu.length && atDestination && page.hasForm && (edit || background)) {
+        const apply = async payload => {
+          const live = await currentTab();
+          if (live.url !== active.url) throw new Error('表单页面已切换。');
+          const [reply] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id, documentIds: [frame.documentId] },
+            func: runPageFormDriver, args: [live.url, payload]
+          });
+          taskSignal.throwIfAborted();
+          if (!reply?.result?.ok || reply.result.error) throw new Error(reply?.result?.error || '无法核对表单。');
+          return reply.result;
+        };
+        const { fields, token } = await apply(null);
+        const assignment = edit || requestedField(question, fields);
+        if (assignment && fields.length) {
+          fieldTool = {
+            fields: fields.map(({ id, label, caption, type, kind }) => ({ id: id + "-" + (caption || label), label, caption, type: type || kind })),
+            async execute(choice) {
+              const index = this.fields.findIndex(f => f.id === choice.id);
+              const action = resolveFieldChoice(fields, assignment, index < 0 ? choice : { ...choice, id: fields[index].id });
+              const selected = fields.find(f => f.id === action.id);
+              const label = selected.caption && assignment.label.includes(selected.caption) ? selected.caption : selected.label;
+              progress('数字员工已选择「' + label + '」，正在填写。', 'plan');
+              const response = await apply({ token, actions: [action] });
+              if (response.filled.length !== 1) throw new Error('网页没有确认输入，已停止。');
+              await waitForPage();
+              const checked = await apply({ token, verify: { id: action.id, value: assignment.value } });
+              if (!checked.verified) throw new Error('无法核对修改结果。');
+              progress('已重新读取「' + label + '」并核对内容。', 'evidence');
+              return '已将「' + label + '」改为 ' + assignment.value + '，并已回读确认。未提交表单。';
+            }
+          };
+        }
+      }
+      if (!requestedMenu.length && confirmBatch && matchesDispatchRequest(question, page)) {
         const inspectRows = async (action = null) => {
           const live = await currentTab();
           if (live.url !== active.url) throw new Error('单据页已切换。');
@@ -186,14 +274,56 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           return result?.result;
         };
         const snapshot = await inspectRows();
-        if (snapshot?.rows.length) return await runDispatchBatch({
-          snapshot, inspectRows, confirmBatch, progress, signal: taskSignal, waitForPage
-        });
+        if (snapshot?.rows.length) {
+          const states = [...new Set(snapshot.rows.map(row => row.state))];
+          progress('已读取 ' + snapshot.rows.length + ' 张单据，' + states.map(state =>
+            state + ' ' + snapshot.rows.filter(row => row.state === state).length + ' 张').join('，') + '。', 'evidence');
+          return await runDispatchBatch({
+            snapshot, inspectRows, confirmBatch, progress, signal: taskSignal, waitForPage
+          });
+        }
       }
-      const { items, ...details } = page;
-      const decision = requestedMenu.length === 1 ? { action: 'click', id: requestedMenu[0].id } : await plan({ question, details, steps, items: items.filter(item => !item.current || !currentItems.has(item.label))
-        .map(({ id, label, kind, current }) => ({ id, label, kind, current })) }, taskSignal);
+      const { items, tableState, ...details } = page;
+      const canFill = !!fieldTool || (allowFill && !background);
+      if (fieldTool) {
+        details.fields = fieldTool.fields;
+        progress('已识别 ' + fieldTool.fields.length + ' 个可编辑控件，正在请数字员工选择目标。');
+      }
+      const decision = requestedMenu.length === 1 ? { action: 'click', id: requestedMenu[0].id } : await runtime.decide(plan, { details, allowFill: canFill, items: fieldTool ? [] : items.filter(item => !item.current && !currentItems.has(item.label))
+        .map(({ id, label, kind, current }) => ({ id, label, kind, current })) });
       taskSignal.throwIfAborted();
+      if (['read', 'scroll', 'wait'].includes(decision.action)) {
+        const live = await currentTab();
+        if (live.url !== active.url) throw new Error('网页已切换，请重新观察。');
+        const action = decision.action;
+        if (action === 'wait') {
+          progress('等待页面更新…');
+          await new Promise(resolve => setTimeout(resolve, 800));
+        } else {
+          const offset = Number.isSafeInteger(decision.offset) && decision.offset >= 0 ? decision.offset : 0;
+          const direction = decision.direction === 'up' ? 'up' : 'down';
+          const [read] = await chrome.scripting.executeScript({
+            target: { tabId: tab.id, documentIds: [frame.documentId] },
+            func: readBrowserRegion, args: [active.url, { action, offset, direction }]
+          });
+          taskSignal.throwIfAborted();
+          if (!read?.result) throw new Error('页面已变化，未获取指定内容。');
+          const evidence = read.result;
+          runtime.record({ action, ...evidence }, action === 'read'
+            ? (evidence.text ? '已读取' + (offset ? '后续' : '页面') + '正文' +
+              (page.headings?.length ? '，包括「' + page.headings.slice(0, 2).join('」「') + '」' : '') + '。' : '没有更多正文。')
+            : evidence.moved ? '已滚动网页，正在重新读取。' : '页面未继续滚动。');
+          if (action === 'scroll') await waitForPage();
+        }
+        active = await currentTab();
+        frame = await inspect(active, null);
+        if (action === 'wait') runtime.record({ action, changed: !!frame?.result && !sameContent(page, frame.result) },
+          frame?.result && !sameContent(page, frame.result) ? '页面已更新。' : '暂未观察到页面变化。');
+        continue;
+      }
+      if (decision.action === 'fill' && fieldTool) {
+        return await fieldTool.execute(decision);
+      }
       if (decision?.action === 'fill' && allowFill && !background && page.hasForm) {
         const latest = await currentTab();
         if (latest.url !== active.url || !(await inspect(latest, null, frame.documentId))?.result?.hasForm) {
@@ -215,7 +345,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
       }
       const id = typeof decision?.id === 'string' && /^\d+$/.test(decision.id.trim())
         ? Number(decision.id) : decision?.id;
-      const entry = decision?.action === 'click' && items.find(item => item.id === id && (!item.current || !currentItems.has(item.label)));
+      const entry = decision?.action === 'click' && items.find(item => item.id === id && !currentItems.has(item.label));
       if (!entry) {
         throw new Error(items.length
           ? '智能体没有选中本页的有效链接或按钮，未执行点击。'
@@ -223,21 +353,28 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
       }
       const live = await currentTab();
       if (live.url !== active.url) throw new Error('网页已变化，未执行待处理的点击。');
+      progress('正在定位「' + entry.label + '」…');
       const positioned = await inspect(live, entry, frame.documentId);
-      if (!positioned?.result) throw new Error('目标已经变化、重复或被遮挡，未点击。');
+      if (!positioned?.result) {
+        runtime.record({ failure: 'target_unavailable', target: entry.label, dispatched: false },
+          '目标已变化或被遮挡，未点击。正在重新观察。');
+        active = await currentTab();
+        frame = await inspect(active, null);
+        continue;
+      }
       if ((await currentTab()).url !== live.url) throw new Error('点击前网页已变化。');
       if (positioned.result.alreadyCurrent) {
         currentItems.add(entry.label);
-        steps.push({ alreadyCurrent: entry.label, route: page.route });
+        runtime.record({ alreadyCurrent: entry.label, route: page.route }, '已在「' + entry.label + '」。');
         continue;
       }
-      progress('正在点击「' + entry.label + '」…');
+      progress('正在核对「' + entry.label + '」的页面内容…');
       taskSignal.throwIfAborted();
       if (positioned.result.openInCurrentTab) {
         const destination = new URL(positioned.result.openInCurrentTab);
         if (destination.origin !== origin || destination.href !== entry.href) throw new Error('页面链接已变化。');
         await chrome.tabs.update(tab.id, { url: destination.href });
-      } else {
+      } else if (!positioned.result.menuActivated) {
         const { x, y } = positioned.result;
         await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
         taskSignal.throwIfAborted();
@@ -246,6 +383,7 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
       const positionedDocument = frame.documentId;
       let confirmed = false;
       let candidate;
+      let retriedMenu = false;
       for (let attempt = 0; attempt < 32; attempt++) {
         await waitForPage();
         active = await currentTab();
@@ -255,27 +393,51 @@ export async function runBrowserTask({ tab, platformOrigin, question, signal, pl
           candidate = null;
           continue;
         }
-        const activated = entry.kind === 'navigation' && !entry.current &&
+        const activated = ['navigation', 'menu'].includes(entry.kind) && !entry.current &&
           next.items.some(item => item.kind === entry.kind && item.label === entry.label && item.current);
+        // A dashboard can finish loading after a click and replace the requested view.
+        if (entry.kind === 'menu' && !activated && !next.headings?.some(h => h.includes(entry.label)) &&
+            !next.text.trimStart().startsWith(entry.label) && next.items.some(i => i.kind === 'menu' && i.label === entry.label)) {
+          candidate = null;
+          if (attempt >= 6 && !retriedMenu && positioned.result.menuActivated &&
+              frame.documentId === positionedDocument && active.url === live.url &&
+              next.activeMenu && next.activeMenu !== entry.label) {
+            retriedMenu = true;
+            progress('页面仍在其他栏目，正在重新定位「' + entry.label + '」。');
+            await inspect(active, entry, frame.documentId);
+          }
+          continue;
+        }
         const headingsChanged = entry.kind === 'navigation' && next.headings?.length &&
           JSON.stringify(next.headings) !== JSON.stringify(page.headings) && next.text !== page.text;
+        const tableReady = activated && next.tableState?.some(([count]) => count > 1) &&
+          JSON.stringify(next.tableState) !== JSON.stringify(page.tableState);
         const changed = active.url !== live.url || frame.documentId !== positionedDocument ||
           (['button', 'menu', 'pagination'].includes(entry.kind) && !sameContent(next, page)) ||
           (activated && !sameContent(next, page)) || headingsChanged;
-        if (!changed || sameContent(next, page) || (entry.href && active.url !== entry.href)) {
+        if ((!tableReady && (!changed || sameContent(next, page))) || (entry.href && active.url !== entry.href)) {
           candidate = null;
           continue;
         }
         if (candidate?.url === active.url && candidate.documentId === frame.documentId &&
-            sameContent(candidate.page, next)) {
+            (tableReady ? JSON.stringify(candidate.page.tableState) === JSON.stringify(next.tableState)
+              : sameContent(candidate.page, next))) {
           confirmed = true;
           break;
         }
         candidate = { url: active.url, documentId: frame.documentId, page: next };
       }
-      if (!confirmed) throw new Error('已点击「' + entry.label + '」，但未读到已加载的目标页正文。');
-      steps.push({ clicked: entry.label, route: frame.result.route, headings: frame.result.headings });
-      progress('已点击「' + entry.label + '」，已核对页面变化。');
+      if (!confirmed) {
+        const last = frame?.result;
+        const reason = !last?.text || last.busy ? '页面仍在加载' :
+          last.activeMenu && entry.kind === 'menu' && last.activeMenu !== entry.label ?
+            '当前栏目仍为「' + last.activeMenu + '」' :
+          sameContent(last, page) ? '页面内容没有变化' : '页面仍在变化，无法确认目标';
+        throw new Error('尝试打开「' + entry.label + '」后，' + reason + '。' + (retriedMenu ? '已再次定位，未继续操作。' : '已停止，未重复操作。'));
+      }
+      if (entry.kind === 'menu' || entry.kind === 'navigation') currentItems.add(entry.label);
+      runtime.record({ clicked: entry.label, route: frame.result.route, headings: frame.result.headings },
+        '已点击「' + entry.label + '」，已核对页面变化。');
     }
     throw new Error('已到达本轮操作步数上限。');
   } catch (error) {

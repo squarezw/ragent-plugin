@@ -52,3 +52,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 });
+
+// A window grant must not outlive the window or the connected employee/account.
+chrome.windows.onRemoved.addListener(id => chrome.storage.session.remove('browserSites:' + id));
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area === 'session') return;
+  if (!['selected_app_id', 'selected_app_workspace', 'plugin_workspace', 'ragent_host',
+        'ragent_website_session', 'ragent_auth_info'].some(key => key in changes)) return;
+  const keys = Object.keys(await chrome.storage.session.get(null)).filter(key => key.startsWith('browserSites:'));
+  if (keys.length) await chrome.storage.session.remove(keys);
+});

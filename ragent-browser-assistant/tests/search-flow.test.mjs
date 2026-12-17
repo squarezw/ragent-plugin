@@ -1,3 +1,4 @@
+import { taskTimeline } from '../browser-runtime.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -53,7 +54,7 @@ for (const scenario of ['answer', 'timeout', 'challenge', 'deny', 'stop']) {
     };
     let controller;
     const context = {
-      chrome, document, URL, AbortController, AbortSignal, searchPrompt, renderSearchAnswer, renderSearchSources,
+      chrome, document, URL, taskTimeline, AbortController, AbortSignal, searchPrompt, renderSearchAnswer, renderSearchSources,
       createWebsiteSearchTab, finishWebsiteSearchTab, runWebsiteSearch,
       hasChromeDebugger: () => true, getRagentAuthInfo: () => ({ origin: 'https://platform.example' }),
       storageGet: () => ({ selected_app_id: 1 }), workspaceKey: () => 'w', browserRecipientKey: () => 'key',

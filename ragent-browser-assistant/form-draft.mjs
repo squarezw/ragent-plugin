@@ -51,3 +51,65 @@ export function prepareFormDraft(actions, fields) {
 
   return { entries, skipped: [...new Set(skipped)] };
 }
+
+// An unambiguous literal edit can use the existing draft driver without generating other values.
+export function literalEdit(question) {
+  const text = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ').normalize('NFKC').trim();
+  if (/不要|禁止|别改|不修改|是否|如何|怎么|如果|假如|[?？]/.test(text)) return null;
+  const match = /(?:^|[,。;\n]|然后|并)\s*(?:请)?(?:把|将)?\s*([^,。;\n]{1,50}?)\s*(?:修改为|改为|改成|设置为|设为|填入|填写为)\s*(?:([-+]?\d+(?:\.\d+)?)|[“"]([^"”\n]{1,200})[”"])\s*[。!]*$/u.exec(text);
+  if (!match) return null;
+  return { label: match[1].trim(), value: match[2] ?? match[3] };
+}
+
+export function matchEdit(edit, fields) {
+  const normalize = s => s.normalize('NFKC').replace(/\s+/g, '').replace(/[:*]+$/, '');
+  const matches = fields.filter(f => normalize(f.label) === normalize(edit.label));
+  if (matches.length > 1) throw new Error('找到多个「' + edit.label + '」，请指定要修改的记录。');
+  const field = matches[0];
+  if (!field) return null;
+  if (field.kind === 'fill') return { id: field.id, kind: 'fill', value: edit.value };
+  const options = field.options.filter(option => option.label.trim() === edit.value);
+  if (options.length !== 1) throw new Error('无法唯一确定「' + edit.label + '」对应的选项。');
+  return { id: field.id, kind: 'select', option: options[0].index };
+}
+
+// Resolve a single user-specified value against live labels. The planner only chooses
+// a validated field ID, never a replacement value from the page.
+export function requestedField(question, fields) {
+  const text = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ').normalize('NFKC');
+  if (/不要修改|不要改|禁止|别改|不修改|是否|如何|怎么|如果|假如|[?？]|只读|仅查看|不要填|不允许|无需|不能|勿改|不改|别填|请勿/.test(text)) return null;
+  const candidates = [];
+  for (const field of fields) {
+    const label = field.label.normalize('NFKC').replace(/[:*\s]+$/, '');
+    if (!label || !text.includes(label)) continue;
+    const before = text.slice(0, text.indexOf(label));
+    if (/(?:不要|不许|禁止|别|勿)[^,。;\n]*$/.test(before)) continue;
+    const rest = text.slice(text.indexOf(label) + label.length);
+    const m = /^\s*(?:字段|输入框)?\s*(?:修改|调整|更改|改|设置|设|填|输入|换|调)(?:为|成|至|到|入|写为|写)?\s*[:=]?\s*(?:([-+]?\d+(?:\.\d+)?)|[“"]([^"”\n]{1,200})[”"])\s*(?:[。!]$|$|[,;\n]\s*(?:请)?(?:不要提交|不提交|无需提交|只需核对|并核对|核对结果)[。!]?$)/u.exec(rest);
+    if (m) candidates.push({ label: field.label, value: m[1] ?? m[2] });
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+}
+
+// The router sees only the user's request, before any untrusted page is read.
+export function userEdit(question, proposed) {
+  const source = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ');
+  if (/不要改|不修改|禁止|别改|只读|仅查看|是否|如何|怎么|如果|假如|[?？]/.test(source)) return null;
+  const literal = literalEdit(question);
+  if (literal) return literal;
+  const { label, value } = proposed || {};
+  if (typeof label !== 'string' || typeof value !== 'string' || !label.trim() || !value.trim() ||
+      label.length > 100 || value.length > 8000 || !source.includes(label) || !source.includes(value)) return null;
+  return { label, value };
+}
+
+export function resolveFieldChoice(fields, edit, choice) {
+  const selected = fields.find(f => f.id === String(choice.id));
+  if (!selected || (choice.value != null && String(choice.value) !== edit.value)) throw new Error('未核实目标字段或输入值。');
+  const norm = value => value.normalize('NFKC').replace(/[\s:*：]/g, '');
+  const target = norm(edit.label);
+  const direct = fields.filter(f => target.includes(norm(f.label)));
+  const matches = direct.length ? direct : fields.filter(f => f.caption && target.includes(norm(f.caption)));
+  if (matches.length !== 1 || matches[0] !== selected) throw new Error('无法唯一核实所选字段，未修改网页。');
+  return matchEdit({ label: selected.label, value: edit.value }, [selected]);
+}

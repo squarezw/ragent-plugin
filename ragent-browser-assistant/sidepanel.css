@@ -27,7 +27,23 @@ body {
   justify-content: space-between;
 }
 
+.app__heading {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  margin-right: 8px;
+}
+
+.app__version {
+  font-size: 11px;
+  font-weight: 400;
+  opacity: 0.65;
+  white-space: nowrap;
+}
+
 .app__title {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 1.1rem;
   font-weight: 600;
@@ -997,3 +1013,15 @@ body {
 .search-answer p {
   white-space: pre-line;
 }
+
+.browser-consent { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+.browser-consent button { font-size: 13px; padding: 6px 9px; }
+.task-history { margin: 6px 0 12px; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.task-history summary { cursor: pointer; font-weight: 600; }
+.task-history ol { list-style: none; margin: 10px 0 0 4px; padding: 0 0 0 14px; border-left: 1px solid #8296ae65; }
+.task-history li { position: relative; margin: 7px 0; white-space: pre-line; }
+.task-history li::before { content: ""; width: 7px; height: 7px; border-radius: 50%; position: absolute; left: -18px; top: 7px; background: #8296ae; }
+.task-history .task-plan::before { background: #498bf5; }
+.task-history .task-evidence::before { background: #20ab83; }
+.task-history .task-warning::before { background: #e49331; }
+.task-history .task-action { opacity: .78; }

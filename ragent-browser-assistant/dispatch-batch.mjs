@@ -1,3 +1,9 @@
+export function matchesDispatchRequest(question, page) {
+  return /(?:所有|全部|每一?张|逐[一张条]).{0,12}未出库/.test(question) &&
+    /审批出库/.test(question) && !/不要|禁止|暂不|别点|仅查看|只看|不审批|不出库/.test(question) &&
+    page.text.includes('审批出库');
+}
+
 // Executed in the same isolated document for both observation and action.
 // No model-provided selector, code or identifier is used.
 export function inspectDispatch(url, action) {
@@ -87,6 +93,7 @@ export async function runDispatchBatch({ snapshot, inspectRows, confirmBatch, pr
         if (next.dialog && !confirmed) {
           if (!await inspectRows({ type: 'confirm', row })) throw new Error('弹窗无法与该单据对应');
           confirmed = true;
+          progress('已确认 ' + current + ' 的出库弹窗，正在核对状态。');
           continue;
         }
         const matches = next.rows.filter(r => r.key === current);
@@ -95,6 +102,7 @@ export async function runDispatchBatch({ snapshot, inspectRows, confirmBatch, pr
       }
       if (stable < 3) throw new Error('页面未持续显示已出库');
       done.push(current);
+      progress(current + ' 页面状态已变为已出库。', 'evidence');
     }
     const final = await inspectRows();
     const missing = done.find(key => final?.rows.filter(r => r.key === key && r.state === '已出库').length !== 1);

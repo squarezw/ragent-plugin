@@ -1,3 +1,6 @@
+import { sectionSearch } from './section-search.mjs';
+import { literalEdit, userEdit } from './form-draft.mjs';
+
 function publicUrl(value) {
   if (typeof value !== 'string') return null;
   try {
@@ -65,12 +68,17 @@ export function parseBrowserDecision(answer, question, previousSearch = null, pl
     return { action: 'OPEN', url: new URL('/', url).href, query };
   }
 
+  const search = suppliedUrls.length && sectionSearch(question, { query, section: typeof decision.section === 'string' ? decision.section : '' });
+  if (search) return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, search };
   const instruction = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ');
-  const continueAfterOpen = !query && !decision.fillAfterOpen &&
-    (decision.continueAfterOpen === true || /点击|点到|进入.{1,30}(?:列表|页面|栏目)|筛选|统计|汇总|审批出库|(?:然后|接着|再|之后|并)(?:打开|查看|读取|分析|检查|导航|选择)|\bthen\s+(?:click|select|read|check)\b/i.test(instruction));
+  const edit = !query && userEdit(question, decision.edit);
+  if (edit) return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, edit };
+  const navigateFirst = /点到|点击|进入|跳转到/.test(instruction) && (!!literalEdit(question) || /调整|更改|修改|改成|改为|设置|输入|填入|调到/.test(instruction));
+  const continueAfterOpen = !query && (!decision.fillAfterOpen || navigateFirst) &&
+    (navigateFirst || decision.continueAfterOpen === true || /点击|点到|进入.{1,30}(?:列表|页面|栏目)|筛选|统计|汇总|审批出库|(?:然后|接着|再|之后|并)(?:打开|查看|读取|分析|检查|导航|选择)|\bthen\s+(?:click|select|read|check)\b/i.test(instruction));
   return { action: 'OPEN', url: url.href, query: query || null,
     ...(continueAfterOpen ? { continueAfterOpen: true } : {}),
-    ...(!query && decision.fillAfterOpen === true ? { fillAfterOpen: true } : {}) };
+    ...(!query && !continueAfterOpen && decision.fillAfterOpen === true ? { fillAfterOpen: true } : {}) };
 }
 
 function sameWebsiteOrigin(actual, expected) {

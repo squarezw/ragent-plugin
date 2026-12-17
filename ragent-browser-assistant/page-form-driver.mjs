@@ -14,7 +14,7 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
 
   function describePageFormField(element) {
     if (!element.isConnected || !isVisible(element) || element.matches(':disabled, [readonly]') ||
-        element.closest('[inert], [aria-hidden="true"]')) return null;
+        element.closest('[inert], [aria-hidden="true"], [aria-disabled="true"], [aria-readonly="true"]')) return null;
     const textInput = element instanceof HTMLTextAreaElement ||
       (element instanceof HTMLInputElement && ['text', 'number', 'search', 'date'].includes(element.type));
     if (!textInput && !(element instanceof HTMLSelectElement && !element.multiple)) return null;
@@ -22,15 +22,28 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
 
     const labelledBy = (element.getAttribute('aria-labelledby') || '').split(/\s+/)
       .map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+    const sibling = element.previousElementSibling;
+    const adjacentLabel = sibling?.matches('label:not([for])') && !sibling.control &&
+      !sibling.querySelector('input,select,textarea,button') && isVisible(sibling)
+      ? sibling.textContent.trim() : '';
     const label = (element.getAttribute('aria-label')?.trim() || labelledBy ||
       Array.from(element.labels || [], item => {
         const copy = item.cloneNode(true);
         copy.querySelectorAll('input, textarea, select, button').forEach(control => control.remove());
         return copy.textContent.trim();
       }).filter(Boolean).join(' ') ||
-      element.placeholder?.trim() || '').replace(/\s+/g, ' ').slice(0, 120);
+      adjacentLabel || element.placeholder?.trim() || '').replace(/\s+/g, ' ').slice(0, 120);
     if (!label) return null;
     const description = { label, kind: textInput ? 'fill' : 'select', required: element.required };
+    // Capture short visual captions separately from accessible names, never existing values.
+    const previous = element.previousElementSibling;
+    const captionRow = previous?.matches('label') ? previous.previousElementSibling : previous;
+    if (captionRow && isVisible(captionRow) && !captionRow.matches('input,textarea,select,button')) {
+      const copy = captionRow.cloneNode(true);
+      copy.querySelectorAll('button,a,input,textarea,select,svg,[aria-hidden="true"]').forEach(e => e.remove());
+      const caption = copy.textContent.trim().replace(/\s+/g, ' ');
+      if (caption && caption.length <= 64 && caption !== label) description.caption = caption;
+    }
     if (textInput) {
       description.type = element instanceof HTMLTextAreaElement ? 'textarea' : element.type;
       const limit = description.type === 'textarea' ? 8000 : 500;
@@ -202,6 +215,18 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
   }
 
   try {
+    if (payload?.verify) {
+      const snapshot = globalThis.__mouqiFormSnapshot;
+      const target = snapshot?.targets.get(payload.verify.id);
+      if (!snapshot?.review || snapshot.token !== payload.token || !target ||
+          JSON.stringify(describePageFormField(target.element)) !== JSON.stringify(target.field) ||
+          target.element.value !== target.value || target.element.selectedIndex !== target.selectedIndex) {
+        throw new Error('网页已更新，无法确认字段仍为指定值，未重复填写。');
+      }
+      const value = target.field.kind === 'select' ? target.element.selectedOptions[0]?.label : target.element.value;
+      if (value !== payload.verify.value || !target.element.validity.valid) throw new Error('网页未保留指定值。');
+      return { ok: true, verified: true };
+    }
     if (payload?.issues) return { ok: true, ...markReviewIssues(payload) };
     return { ok: true, ...(payload ? await applyPageFormActions(payload) : capturePageForm()) };
   } catch (error) {

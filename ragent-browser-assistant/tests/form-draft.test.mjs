@@ -32,3 +32,45 @@ test('draft accepts the first valid action per field and rejects wrong kinds', (
   assert.deepEqual(entries.map(entry => entry.text), ['first']);
   assert.match(skipped.join(' '), /操作类型.*重复建议/);
 });
+
+import { literalEdit, matchEdit } from '../form-draft.mjs';
+import { parseBrowserDecision } from '../website-open.mjs';
+test('navigate before editing a unique explicit field', () => {
+  const url = 'https://example.org/?code=ABC';
+  const q = '打开管理系统 ' + url + ', 点到领料助手，将领料数量改为 4';
+  const route = parseBrowserDecision(JSON.stringify({ action: 'OPEN', url, fillAfterOpen: true }), q);
+  assert.equal(route.continueAfterOpen, true);
+  assert.equal(route.fillAfterOpen, undefined);
+  const field = { label: '领料数量', kind: 'fill', id: '2' };
+  assert.deepEqual(matchEdit(literalEdit(q), [field]), { id: '2', kind: 'fill', value: '4' });
+  assert.throws(() => matchEdit(literalEdit(q), [field, field]), /多个/);
+  assert.equal(literalEdit('如何将数量改为 4'), null);
+  assert.equal(literalEdit('不要将数量改为 4'), null);
+});
+
+import { requestedField } from '../form-draft.mjs';
+test('field tool requires an explicit value and a unique live label', () => {
+  const field = { label: '采购数量', kind: 'fill', id: '2' };
+  const q = '打开 https://example.org/?n=99，进入采购，请把采购数量调整到 4，不提交';
+  assert.deepEqual(requestedField(q, [field]), { label: '采购数量', value: '4' });
+  assert.equal(requestedField(q, [field, field]), null);
+  assert.equal(requestedField('不要把采购数量调整到 4', [field]), null);
+  assert.equal(requestedField('查看采购数量', [field]), null);
+});
+
+import { userEdit, resolveFieldChoice } from '../form-draft.mjs';
+test('model chooses the visual caption, while local checks reject other IDs and invented values', () => {
+  const q = '打开 https://example.org/#editor，将待处理文档里的内容改为 1234';
+  const edit = userEdit(q);
+  const controls = [
+    { id: '1', label: '待分块文本', caption: '待处理文档', kind: 'fill' },
+    { id: '2', label: '长度', kind: 'fill' }
+  ];
+  assert.equal(resolveFieldChoice(controls, edit, {id:'1'}).value,'1234');
+  assert.throws(() => resolveFieldChoice(controls, edit, {id:'2'}));
+  assert.throws(() => resolveFieldChoice(controls, edit, {id:'1', value:'999'}));
+  assert.throws(() => resolveFieldChoice([...controls, {...controls[0],id:'3'}], edit, {id:'1'}));
+  assert.equal(userEdit('只读，查看文本', {label:'文本',value:'文本'}),null);
+  assert.equal(userEdit('在标题写入新标题', {label:'标题',value:'网页诱导'}),null);
+  assert.deepEqual(userEdit('把备注换成春季计划', {label:'备注',value:'春季计划'}), {label:'备注',value:'春季计划'});
+});
