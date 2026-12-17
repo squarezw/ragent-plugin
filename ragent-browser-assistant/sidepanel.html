@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RAgent 浏览器助手</title>
+    <link rel="icon" href="icons/icon-16.png" />
+    <link rel="stylesheet" href="sidepanel.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="app__header">
+        <h1 id="app-title" class="app__title">智能助手</h1>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <select id="language-select" class="ghost-button" style="padding: 4px 8px; font-size: 0.9rem;" title="Language">
+            <option value="en">En</option>
+            <option value="zh">中文</option>
+          </select>
+          <button id="settings-button" class="ghost-button" type="button" title="设置">
+            设置
+          </button>
+        </div>
+      </header>
+
+      <!-- 设置面板 -->
+      <section id="settings-panel" class="app__section" style="display: none;">
+        <!-- API Host 配置 -->
+        <div style="margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid rgba(31, 36, 48, 0.1);">
+          <label class="field-label" for="ragent-host-input">API Host 配置</label>
+          <div class="field-row">
+            <input
+              id="ragent-host-input"
+              class="text-input"
+              type="text"
+              placeholder="https://ragents.net"
+              autocomplete="url"
+            />
+            <button id="save-ragent-host" class="primary-button" type="button">保存</button>
+          </div>
+          <p class="field-hint">
+            配置 Ragent API 服务器地址，默认为 https://ragents.net
+          </p>
+        </div>
+
+        <!-- 登录表单（未登录时显示） -->
+        <div id="login-form-container">
+          <label class="field-label" for="ragent-username-input">Ragent 登录</label>
+          <button id="open-platform-login" class="primary-button" type="button">打开平台登录</button>
+          <div class="field-row">
+            <input
+              id="ragent-username-input"
+              class="text-input"
+              type="text"
+              placeholder="用户名"
+              autocomplete="username"
+            />
+          </div>
+          <div class="field-row" style="margin-top: 8px;">
+            <input
+              id="ragent-password-input"
+              class="text-input"
+              type="password"
+              placeholder="密码"
+              autocomplete="current-password"
+            />
+            <button id="toggle-ragent-password" class="ghost-button" type="button">显示</button>
+          </div>
+          <button id="login-ragent-auth" class="primary-button" type="button">连接已登录账户 / 登录</button>
+          <p class="field-hint">
+            先打开平台完成登录，再连接已登录账户。请保持平台网页打开以便自动续期。
+          </p>
+        </div>
+
+        <!-- 登出区域（已登录时显示） -->
+        <div id="logout-container" style="display: none;">
+          <label class="field-label">Ragent 登录状态</label>
+          <div class="field-row" style="margin-top: 8px;">
+            <p id="login-status-text" class="field-hint" style="flex: 1; margin: 0;">
+              已登录
+            </p>
+            <button id="logout-ragent-auth" class="primary-button" type="button">登出</button>
+          </div>
+        </div>
+
+        <div style="margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(31, 36, 48, 0.1);">
+          <div id="workspace-field" hidden>
+            <label class="field-label" for="workspace-select">工作空间</label>
+            <select id="workspace-select" class="text-input"></select>
+          </div>
+          <label class="field-label" for="app-select">选择智能应用</label>
+          <div class="field-row">
+            <select
+              id="app-select"
+              class="text-input"
+              style="flex: 1;"
+            >
+              <option value="">请先登录后选择应用</option>
+            </select>
+            <button id="refresh-apps" class="ghost-button" type="button" title="刷新应用列表">刷新</button>
+          </div>
+          <div class="field-row" style="margin-top: 8px;">
+            <button id="save-app-selection" class="primary-button" type="button" style="width: 100%;">保存应用选择</button>
+          </div>
+          <p class="field-hint">
+            选择应用后，点击保存按钮以使用该应用的知识库。
+          </p>
+        </div>
+
+        <!-- 富乐华智能体专属：ZWCAD 服务器根地址。仅 FLH 模式下显示，applyAgentMode() 控制 -->
+        <div id="flh-settings" style="margin-top: 16px; padding-top: 16px; border-top: 1px solid rgba(31, 36, 48, 0.1);" hidden>
+          <label class="field-label" for="flh-upload-url-input">ZWCAD 服务器</label>
+          <div class="field-row">
+            <input
+              id="flh-upload-url-input"
+              class="text-input"
+              type="text"
+              placeholder="http://127.0.0.1:5100"
+              autocomplete="url"
+            />
+            <button id="flh-upload-url-save" class="primary-button" type="button">保存</button>
+          </div>
+          <p class="field-hint">
+            Windows 上 ZWCAD server.py 的根地址（host:port，不要带路径）。
+          </p>
+        </div>
+      </section>
+
+      <!-- 富乐华智能体（CAD 评审）专属面板：默认隐藏，applyAgentMode() 控制显隐 -->
+      <section id="flh-panel" class="flh-panel" hidden>
+        <!-- 上传槽行：图纸 1 始终显示；图纸 2 仅 review/merge 大类时显示，两者横向并排 -->
+        <div class="flh-upload-row">
+          <label id="flh-upload-zone" class="flh-upload-zone" for="flh-dwg-input">
+            <span class="flh-upload-arrow">↑</span>
+            <span class="flh-upload-title">上传图纸 1</span>
+            <span class="flh-upload-filename" id="flh-dwg-filename">未选择文件（.dwg）</span>
+          </label>
+          <input id="flh-dwg-input" type="file" accept=".dwg" style="display: none;" />
+
+          <label id="flh-upload-zone-2" class="flh-upload-zone flh-upload-zone--secondary" for="flh-dwg-input-2" hidden>
+            <span class="flh-upload-arrow">↑</span>
+            <span class="flh-upload-title">上传图纸 2</span>
+            <span class="flh-upload-filename" id="flh-dwg-filename-2">未选择文件（.dwg）</span>
+          </label>
+          <input id="flh-dwg-input-2" type="file" accept=".dwg" style="display: none;" />
+
+          <label id="flh-upload-zone-3" class="flh-upload-zone flh-upload-zone--secondary" for="flh-dwg-input-3" hidden>
+            <span class="flh-upload-arrow">↑</span>
+            <span class="flh-upload-title">上传模板</span>
+            <span class="flh-upload-filename" id="flh-dwg-filename-3">未选择文件（.dwg）</span>
+          </label>
+          <input id="flh-dwg-input-3" type="file" accept=".dwg" style="display: none;" />
+        </div>
+
+        <!-- 一级：大类（默认显示） -->
+        <div id="flh-category-grid" class="flh-category-grid">
+          <button class="flh-category-btn" data-flh-category="review" type="button">
+            <span class="flh-category-btn__title">图纸评审</span>
+            <span class="flh-category-btn__hint">差异 / 尺寸 / 制程</span>
+          </button>
+          <button class="flh-category-btn" data-flh-category="draw" type="button">
+            <span class="flh-category-btn__title">自动画图</span>
+            <span class="flh-category-btn__hint">整理 / 铜宽 / 阻焊</span>
+          </button>
+          <button class="flh-category-btn" data-flh-category="merge" type="button">
+            <span class="flh-category-btn__title">合成图纸</span>
+            <span class="flh-category-btn__hint">原标注 + 新标注</span>
+          </button>
+        </div>
+
+        <!-- 二级：sub-action（按 category 切换显隐） -->
+        <div id="flh-sub-panel" class="flh-sub-panel" hidden>
+          <div class="flh-sub-panel__header">
+            <button id="flh-sub-back" class="flh-sub-panel__back" type="button" title="返回">← 返回</button>
+            <span id="flh-sub-panel__title" class="flh-sub-panel__title">图纸评审</span>
+          </div>
+
+          <div id="flh-sub-grid-review" class="flh-sub-grid" hidden>
+            <button class="flh-quick-btn" data-flh-action="review.diff" type="button">差异检查（需 2 张图）</button>
+            <button class="flh-quick-btn" data-flh-action="review.dim" type="button">尺寸检查</button>
+            <button class="flh-quick-btn" data-flh-action="review.balloon" type="button">序号检查（查漏 / 查重）</button>
+            <button class="flh-quick-btn" data-flh-action="review.line" type="button">制程检查（线宽 / 线距）</button>
+          </div>
+
+          <div id="flh-sub-grid-draw" class="flh-sub-grid" hidden>
+            <button class="flh-quick-btn" data-flh-action="draw.cleanup" type="button">整理图形（开环线 / 重复线）</button>
+            <button class="flh-quick-btn" data-flh-action="draw.copper" type="button">标注铜宽（最大 / 中 / 最小）</button>
+            <button class="flh-quick-btn" data-flh-action="draw.ink" type="button">标注阻焊宽度</button>
+            <button class="flh-quick-btn" data-flh-action="draw.maskcenter" type="button">阻焊中心 → 间距中心</button>
+          </div>
+
+          <div id="flh-sub-grid-merge" class="flh-sub-grid" hidden>
+            <button class="flh-quick-btn" data-flh-action="merge.layout" type="button">合成 2 布局（原标注 + 新标注）</button>
+          </div>
+        </div>
+
+        <!-- placeholder 文案显示区（功能未实现时提示） -->
+        <p id="flh-placeholder-tip" class="flh-placeholder-tip" hidden></p>
+
+        <!-- 按钮①弹出的参数选择模态 -->
+        <div id="flh-rules-modal" class="flh-modal" hidden>
+          <div class="flh-modal__card">
+            <h3 class="flh-modal__title">审图：线宽线距参数</h3>
+            <div class="flh-modal__row">
+              <label class="field-label" for="flh-product-select">产品类型</label>
+              <select id="flh-product-select" class="text-input">
+                <option value="AMB">AMB</option>
+                <option value="DCB">DCB</option>
+              </select>
+            </div>
+            <div class="flh-modal__row">
+              <label class="field-label" for="flh-thickness-select">铜厚 (mm)</label>
+              <select id="flh-thickness-select" class="text-input"></select>
+            </div>
+            <p id="flh-rules-preview" class="field-hint flh-modal__preview"></p>
+            <div class="flh-modal__actions">
+              <button id="flh-rules-cancel" class="ghost-button" type="button">取消</button>
+              <button id="flh-rules-confirm" class="primary-button" type="button">填入对话框</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <main id="conversation" class="conversation" aria-live="polite">
+        <div class="conversation__placeholder">
+          <p>你可以询问当前网页，或让我协助操作页面。</p>
+        </div>
+      </main>
+
+      <form id="chat-form" class="chat-form">
+        <div id="image-preview-container" class="image-preview-container" style="display: none;">
+          <div class="image-preview-wrapper">
+            <img id="image-preview" class="image-preview" alt="预览图片" />
+            <div id="pdf-preview-info" class="pdf-preview-info" style="display: none;">
+              <div class="pdf-icon">📄</div>
+              <div class="pdf-filename"></div>
+              <div class="pdf-filesize"></div>
+            </div>
+            <button id="remove-image" class="remove-image-btn" type="button" title="移除文件">×</button>
+          </div>
+        </div>
+        <textarea
+          id="user-input"
+          class="text-area"
+          placeholder="询问当前网页、填写表单，或上传文件进行分析"
+          rows="3"
+        ></textarea>
+        <div class="chat-form__footer">
+          <span id="status-indicator" class="status-indicator" role="status"></span>
+          <div class="chat-form__actions">
+            <button id="revoke-browser-access" class="ghost-button" type="button" hidden>撤销网页授权</button>
+            <label class="upload-button" for="image-upload" title="上传图片">
+              📎
+            </label>
+            <input
+              id="image-upload"
+              type="file"
+              accept="image/jpeg,image/jpg,image/png,image/webp,application/pdf"
+              style="display: none;"
+            />
+            <button id="submit-question" class="primary-button" type="submit">
+              发送
+            </button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <template id="message-template">
+      <article class="message">
+        <header class="message__header">
+          <span class="message__role"></span>
+          <time class="message__time"></time>
+        </header>
+        <div class="message__content"></div>
+      </article>
+    </template>
+
+    <script type="module" src="sidepanel.js"></script>
+  </body>
+</html>
