@@ -1,3 +1,5 @@
+import { validateEdits } from './form-draft.mjs';
+
 function publicUrl(value) {
   if (typeof value !== 'string') return null;
   try {
@@ -65,12 +67,18 @@ export function parseBrowserDecision(answer, question, previousSearch = null, pl
     return { action: 'OPEN', url: new URL('/', url).href, query };
   }
 
-  const instruction = question.replace(/https?:\/\/[^\s，,。！？]+/gi, ' ');
-  const continueAfterOpen = !query && !decision.fillAfterOpen &&
-    (decision.continueAfterOpen === true || /点击|点到|进入.{1,30}(?:列表|页面|栏目)|筛选|统计|汇总|审批出库|(?:然后|接着|再|之后|并)(?:打开|查看|读取|分析|检查|导航|选择)|\bthen\s+(?:click|select|read|check)\b/i.test(instruction));
+  const section = decision.section || decision.edit?.section;
+  if (section && (typeof section !== 'string' || !question.includes(section))) return { action: 'CLARIFY' };
+  if (section && query) return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, search: { section, query } };
+  if (!query && (decision.edits || decision.edit)) {
+    const edits = validateEdits(question, decision.edits || [decision.edit]);
+    if (!edits) return { action: 'CLARIFY', message: '请提供每个要修改的字段名和对应的新值。' };
+    return { action: 'OPEN', url: url.href, query: null, continueAfterOpen: true, edit: { edits, section } };
+  }
+  const continueAfterOpen = !query && decision.continueAfterOpen === true;
   return { action: 'OPEN', url: url.href, query: query || null,
     ...(continueAfterOpen ? { continueAfterOpen: true } : {}),
-    ...(!query && decision.fillAfterOpen === true ? { fillAfterOpen: true } : {}) };
+    ...(!query && !continueAfterOpen && decision.fillAfterOpen === true ? { fillAfterOpen: true } : {}) };
 }
 
 function sameWebsiteOrigin(actual, expected) {

@@ -143,3 +143,59 @@ test('audit can review an empty draft and skips fields edited during review', as
   assert.deepEqual(Array.from(reviewed.stale), ['项目名称']);
   assert.equal(input.style.outline, '');
 });
+
+test('adjacent label, numeric constraints and delayed rollback', async t => {
+  const { win, send } = setup(t);
+  win.document.body.innerHTML = '<label>工单</label><select><option>A</option></select><label>数量</label><input type="number" min="1" value="2"><label>设备</label><input readonly>';
+  const capture = () => send({ type: 'capturePageForm' });
+  const { fields, token } = await capture();
+  assert.equal(fields.length, 2);
+  assert.equal(fields[1].label, '数量');
+  const fill = (token, value) => send({ token, actions: [{ id: '2', kind: 'fill', value }] });
+  assert.equal((await fill(token, '0')).ok, false);
+  const input = win.document.querySelector('input');
+  assert.equal(input.value, '2');
+  const next = await capture();
+  assert.equal((await fill(next.token, '4')).filled.length, 1);
+  const verify = () => send({ token: next.token, verify: { id: '2', value: '4' } });
+  assert.ok((await verify()).verified);
+  assert.equal(win.document.querySelector('select').value, 'A');
+  input.value = '2';
+  assert.equal((await verify()).ok, false);
+});
+
+test('protected controls expose only labels and reject ordinary drafts and overwrites', async t => {
+  const { send, win } = setup(t);
+  const input = win.document.querySelector('[type=password]');
+  const snapshot = await send({ type: 'capturePageForm' });
+  const [{ id, label }] = snapshot.protectedFields;
+  assert.equal(label, '密码');
+  const blocked = await send({ token: snapshot.token, privateEntry: { id, value: 'example' } });
+  assert.equal(blocked.ok, false);
+  assert.equal(input.value, 'private');
+  input.value = '';
+  const draft = await send({ token: snapshot.token, actions: [{ id, kind: 'fill', value: 'example' }] });
+  assert.ok(!draft.ok || !draft.filled.length);
+  assert.equal(input.value, '');
+});
+
+test('local entry verifies once without exporting the value or submitting', async t => {
+  const { send, win } = setup(t);
+  const input = win.document.querySelector('[type=password]');
+  input.value = '';
+  const snapshot = await send({ type: 'capturePageForm' });
+  const action = { token: snapshot.token, privateEntry: { id: snapshot.protectedFields[0].id, value: 'example' } };
+  const response = await send(action);
+  assert.equal(JSON.stringify(response), '{"ok":true}');
+  assert.equal(input.value, 'example');
+  assert.equal((await send(action)).ok, false);
+});
+
+test('credential literals are quarantined before routing, with no default on ambiguity', async () => {
+  const { privateEntry } = await import('../protected-fields.mjs');
+  assert.equal(privateEntry('把 123123 填入 apikey').value, '123123');
+  assert.equal(privateEntry('API Key 改成 123123').value, '123123');
+  assert.equal(privateEntry('密码 1234 5678').value, '');
+  assert.equal(privateEntry('有的，是 API Key'), null);
+  assert.equal(privateEntry('把文章改为 123123'), null);
+});

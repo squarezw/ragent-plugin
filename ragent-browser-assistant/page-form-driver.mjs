@@ -12,25 +12,42 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
 
   // Keep element references and original values in the page document.
 
-  function describePageFormField(element) {
+  function describePageFormField(element, protectedOnly = false) {
     if (!element.isConnected || !isVisible(element) || element.matches(':disabled, [readonly]') ||
-        element.closest('[inert], [aria-hidden="true"]')) return null;
+        element.closest('[inert], [aria-hidden="true"], [aria-disabled="true"], [aria-readonly="true"]')) return null;
     const textInput = element instanceof HTMLTextAreaElement ||
       (element instanceof HTMLInputElement && ['text', 'number', 'search', 'date'].includes(element.type));
-    if (!textInput && !(element instanceof HTMLSelectElement && !element.multiple)) return null;
-    if (/(password|one-time-code|cc-|otp)/i.test(element.autocomplete || '')) return null;
+    if (protectedOnly) {
+      if (!(element instanceof HTMLInputElement && element.type === 'password')) return null;
+    } else if (!textInput && !(element instanceof HTMLSelectElement && !element.multiple)) return null;
+    if (/(one-time-code|cc-|otp)/i.test(element.autocomplete || '') ||
+        (!protectedOnly && /password/i.test(element.autocomplete || ''))) return null;
 
     const labelledBy = (element.getAttribute('aria-labelledby') || '').split(/\s+/)
       .map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+    const sibling = element.previousElementSibling;
+    const adjacentLabel = sibling?.matches('label:not([for])') && !sibling.control &&
+      !sibling.querySelector('input,select,textarea,button') && isVisible(sibling)
+      ? sibling.textContent.trim() : '';
     const label = (element.getAttribute('aria-label')?.trim() || labelledBy ||
       Array.from(element.labels || [], item => {
         const copy = item.cloneNode(true);
         copy.querySelectorAll('input, textarea, select, button').forEach(control => control.remove());
         return copy.textContent.trim();
       }).filter(Boolean).join(' ') ||
-      element.placeholder?.trim() || '').replace(/\s+/g, ' ').slice(0, 120);
+      adjacentLabel || element.placeholder?.trim() || '').replace(/\s+/g, ' ').slice(0, 120);
     if (!label) return null;
+    if (protectedOnly) return { label };
     const description = { label, kind: textInput ? 'fill' : 'select', required: element.required };
+    // Capture short visual captions separately from accessible names, never existing values.
+    const previous = element.previousElementSibling;
+    const captionRow = previous?.matches('label') ? previous.previousElementSibling : previous;
+    if (captionRow && isVisible(captionRow) && !captionRow.matches('input,textarea,select,button')) {
+      const copy = captionRow.cloneNode(true);
+      copy.querySelectorAll('button,a,input,textarea,select,svg,[aria-hidden="true"]').forEach(e => e.remove());
+      const caption = copy.textContent.trim().replace(/\s+/g, ' ');
+      if (caption && caption.length <= 64 && caption !== label) description.caption = caption;
+    }
     if (textInput) {
       description.type = element instanceof HTMLTextAreaElement ? 'textarea' : element.type;
       const limit = description.type === 'textarea' ? 8000 : 500;
@@ -54,6 +71,15 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
 
   function capturePageForm() {
     const targets = new Map();
+    const protectedFields = [];
+    const protectedTargets = new Map();
+    for (const input of document.querySelectorAll('input[type="password"]')) {
+      const description = describePageFormField(input, true);
+      if (!description) continue;
+      const id = 'protected-' + protectedFields.length;
+      protectedFields.push({ id, ...description });
+      protectedTargets.set(id, { input, label: description.label });
+    }
     const fields = [];
     for (const element of document.querySelectorAll('input, textarea, select')) {
       const field = describePageFormField(element);
@@ -65,9 +91,9 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
       if (fields.length === 40) break;
     }
     const token = crypto.getRandomValues(new Uint32Array(4)).join("-");
-    globalThis.__mouqiFormSnapshot = { token, url: location.href, targets };
+    globalThis.__mouqiFormSnapshot = { token, url: location.href, targets, protectedTargets };
     return {
-      token, origin: location.origin, fields,
+      token, origin: location.origin, fields, protectedFields,
       context: {
         title: document.title.slice(0, 160),
         headings: Array.from(document.querySelectorAll('h1, h2, [role="heading"]'))
@@ -202,6 +228,36 @@ export async function runPageFormDriver(expectedUrl, payload = null) {
   }
 
   try {
+    if (payload?.privateEntry) {
+      const snapshot = globalThis.__mouqiFormSnapshot;
+      const { id, value } = payload.privateEntry;
+      const target = snapshot?.protectedTargets?.get(id);
+      if (!target || snapshot.token !== payload.token || snapshot.url !== location.href ||
+          location.protocol !== 'https:' || typeof value !== 'string' || !value || value.length > 4096 ||
+          target.input.value || describePageFormField(target.input, true)?.label !== target.label) {
+        return { ok: false, error: '受保护字段已变化、已有内容或网页不安全，未写入。' };
+      }
+      delete globalThis.__mouqiFormSnapshot;
+      const input = target.input;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      return { ok: location.href === expectedUrl && describePageFormField(input, true)?.label === target.label &&
+        input.value === value && input.validity.valid };
+    }
+    if (payload?.verify) {
+      const snapshot = globalThis.__mouqiFormSnapshot;
+      const target = snapshot?.targets.get(payload.verify.id);
+      if (!snapshot?.review || snapshot.token !== payload.token || !target ||
+          JSON.stringify(describePageFormField(target.element)) !== JSON.stringify(target.field) ||
+          target.element.value !== target.value || target.element.selectedIndex !== target.selectedIndex) {
+        throw new Error('网页已更新，无法确认字段仍为指定值，未重复填写。');
+      }
+      const value = target.field.kind === 'select' ? target.element.selectedOptions[0]?.label : target.element.value;
+      if (value !== payload.verify.value || !target.element.validity.valid) throw new Error('网页未保留指定值。');
+      return { ok: true, verified: true };
+    }
     if (payload?.issues) return { ok: true, ...markReviewIssues(payload) };
     return { ok: true, ...(payload ? await applyPageFormActions(payload) : capturePageForm()) };
   } catch (error) {

@@ -10,7 +10,7 @@ const question = '打开管理系统 ' + url + ', 点到领料单与审批，然
 
 test('OPEN retains remaining actions, without changing plain open or fill', () => {
   const parse = (q, extra) => parseBrowserDecision(JSON.stringify({ action: 'OPEN', url, ...extra }), q);
-  assert.equal(parse(question).continueAfterOpen, true);
+  assert.equal(parse(question,{continueAfterOpen:true}).continueAfterOpen, true);
   assert.equal(parse(question).url, url);
   assert.equal(parse('打开 ' + url).continueAfterOpen, undefined);
   assert.equal(parse(question, { fillAfterOpen: true }).continueAfterOpen, undefined);
@@ -94,8 +94,60 @@ test('side panel hands OPEN to the task runner on the loaded tab and cleans up i
   };
   const open = runInNewContext(source.slice(source.indexOf('async function openRequestedWebsite('),
     source.indexOf('async function handleSubmit(')) + '\nopenRequestedWebsite', sandbox);
-  const route = parseBrowserDecision(JSON.stringify({ action: 'OPEN', url }), question);
+  const route = parseBrowserDecision(JSON.stringify({ action: 'OPEN', url, continueAfterOpen:true }), question);
   assert.equal(await open(route, sandbox.document.querySelector('p'), null, { question, recipient }), '已核对列表');
   assert.deepEqual(calls, ['run', 'finish']);
   assert.equal(sandbox.lastWebsiteTab.request.question, question);
+});
+
+test('sidebar menu activates its exact element once and recognizes same-page selection', t => {
+  const dom = new JSDOM('<nav><a><span>▣</span>领料单与审批</a></nav><main>工作台</main>',
+    { url, runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const doc = window.document;
+  const proto = window.HTMLElement.prototype;
+  Object.defineProperty(proto, 'innerText', { get() { return this.textContent; } });
+  proto.getClientRects = () => [{}];
+  proto.scrollIntoView = () => {};
+  const link = doc.querySelector('a');
+  const observe = window.eval('(' + observeBrowserPage.toString() + ')');
+  const read = target => observe(url, '', target, question);
+  let clicks = 0;
+  link.onclick = () => { clicks++; link.className = 'on'; };
+  doc.elementFromPoint = () => doc.body;
+  assert.equal(read(read().items[0]), null);
+  doc.elementFromPoint = () => link;
+  assert.equal(read(read().items[0]).menuActivated, true);
+  assert.equal(read().items[0].current, true);
+  assert.equal(read(read().items[0]).alreadyCurrent, true);
+  assert.equal(clicks, 1);
+});
+
+test('visible menu is not actionable during text-only SPA bootstrap', t => {
+  const dom = new JSDOM('<nav><a class="on">总览</a><a>采购</a></nav><main>◌\n\n正在从后端加载数据…</main>',
+    { url, runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const proto = window.HTMLElement.prototype;
+  Object.defineProperty(proto, 'innerText', { get() { return this.textContent; } });
+  proto.getClientRects = () => [{}];
+  proto.scrollIntoView = () => {};
+  const doc = window.document;
+  const link = doc.querySelector('nav a:last-child');
+  doc.elementFromPoint = () => link;
+  let clicks = 0;
+  link.onclick = () => clicks++;
+  const observe = window.eval('(' + observeBrowserPage.toString() + ')');
+  const read = position => observe(url, '', position, '点到采购');
+  const snapshot = read();
+  assert.equal(snapshot.busy, true);
+  assert.equal(snapshot.activeMenu, '总览');
+  assert.deepEqual(Array.from(snapshot.items, item => item.label), ['采购']);
+  assert.equal(read(snapshot.items[0]), null);
+  assert.equal(clicks, 0);
+  doc.querySelector('main').innerHTML = '<h1>总览</h1>数据已加载';
+  assert.equal(read().busy, false);
+  assert.equal(read(snapshot.items[0]).menuActivated, true);
+  assert.equal(clicks, 1);
 });
